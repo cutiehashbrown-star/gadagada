@@ -65,6 +65,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .lr-hint{font-size:12.5px;color:var(--ink-2);margin:8px 0 0;min-height:36px}
 .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .btns .primary{grid-column:span 2;padding:12px;font-size:15px}
+.btns .mode{grid-column:span 2}
 .readout{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}
 .readout div{background:#f7f8f3;border-radius:10px;padding:7px 10px}
 .readout span{display:block;font-size:11.5px;color:var(--ink-2)}
@@ -75,6 +76,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .verdict.ok{background:var(--green-soft);border-color:#bcdcc7;color:#1f5b41}
 .verdict.bad{background:#fdeeea;border-color:#f4cdc4;color:#8f3527}
 .verdict.info{background:#eef2fb;border-color:#cfdbf2;color:#33507f}
+.verdict.warn{background:#fdf3dc;border-color:#ecd9ac;color:#7a5c10}
 .verdict b{display:block;margin-bottom:2px;font-size:14px}
 .levels{display:grid;gap:6px}
 .levels .lv{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;cursor:pointer;font-size:13px;text-align:left;width:100%}
@@ -177,6 +179,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
           <button id="btnStep" class="primary">走一步（空格）</button>
           <button id="btnAuto">连续走</button>
           <button id="btnReset">重来（R）</button>
+          <button id="btnMode" class="mode" hidden>自己试试</button>
         </div>
       </div>
 
@@ -306,6 +309,12 @@ function judge(steps, surface, cfg){
   var hy = (surface.domain.y[1]-surface.domain.y[0])/2;
   if(Math.abs(last.p[0]) > hx*3 || Math.abs(last.p[1]) > hy*3) return 'diverged';
 
+  // 部分关卡允许“进入中心谷底区域”即通关（例如多谷关的目标区）
+  if(cfg.winRadius){
+    var dmin = Math.hypot(last.p[0]-surface.min[0], last.p[1]-surface.min[1]);
+    if(dmin <= cfg.winRadius) return 'converged';
+  }
+
   var g = Math.hypot(last.grad[0], last.grad[1]);
   if(last.loss <= surface.minVal + cfg.tolLoss && g <= cfg.gradTol) return 'converged';
 
@@ -318,16 +327,34 @@ function judge(steps, surface, cfg){
   function dist(st){ return Math.hypot(st.p[0]-surface.min[0], st.p[1]-surface.min[1]); }
   var shrinking = n >= 4 && dist(steps[n-1]) <= 0.85*dist(steps[n-4]);
   var growing = n >= 4 && dist(steps[n-1]) > 1.3*dist(steps[n-4]);
-  if(Math.max(fx,fy) >= 3 && !shrinking && !growing) return 'oscillating';
+  var oscillating = Math.max(fx,fy) >= 3 && !shrinking && !growing;
 
-  var stall = 0;
-  for(var k=1;k<n;k++){
-    var d = Math.abs(steps[k].loss - steps[k-1].loss);
-    if(d <= 1e-4*Math.max(1, Math.abs(steps[k].loss))) stall++; else stall = 0;
+  if(!cfg.patient){
+    if(oscillating) return 'oscillating';
+    var stall = 0;
+    for(var k=1;k<n;k++){
+      var d = Math.abs(steps[k].loss - steps[k-1].loss);
+      if(d <= 1e-4*Math.max(1, Math.abs(steps[k].loss))) stall++; else stall = 0;
+    }
+    if(stall >= 3) return 'stalled';
   }
-  if(stall >= 3) return 'stalled';
-  if(n-1 >= cfg.maxSteps) return 'stalled';
+
+  if(n-1 >= cfg.maxSteps){
+    if(cfg.patient && oscillating) return 'oscillating';
+    return 'stalled';
+  }
   return 'running';
+}
+
+function judgeConfig(level){
+  var manual = level.kind === 'compare' && S.compareManual;
+  return {
+    maxSteps: manual && level.manualMaxSteps ? level.manualMaxSteps : level.maxSteps,
+    tolLoss: manual && level.manualTolLoss != null ? level.manualTolLoss : level.tolLoss,
+    gradTol: manual && level.manualGradTol != null ? level.manualGradTol : level.gradTol,
+    winRadius: manual && level.manualWinRadius != null ? level.manualWinRadius : (level.winRadius || 0),
+    patient: manual && !!level.manualPatient
+  };
 }
 
 /* 一次性跑完（对比关用） */
@@ -359,10 +386,10 @@ var LEVELS = [
   },
   {
     id:'L2', name:'拉长的山谷', tag:'进阶', view:'2d', surfaceId:'asym', kind:'run',
-    goal:'这个山谷一个方向陡、一个方向缓。找到能稳稳下去的学习率。',
-    lr:[0.05, 1.5], lrStart:0.4, maxSteps:40, tolLoss:5e-3, gradTol:0.08, good:[0.2, 0.5],
+    goal:'这个山谷一个方向陡、一个方向缓。找到能稳稳走下去、真正到谷底中心的学习率。',
+    lr:[0.05, 1.5], lrStart:0.4, maxSteps:50, tolLoss:2e-3, gradTol:0.05, good:[0.3, 0.5],
     formula:['f(x, y) = x² + 0.05y⁴', '∂f/∂x = 2x ，∂f/∂y = 0.2y³'],
-    hint:'两个方向的坡度不一样，同一个学习率在两边效果会差很多。',
+    hint:'两个方向的坡度不一样：x 方向容易走，y 方向要一直往中心靠，别在半路就停下。',
     notes:['n3']
   },
   {
@@ -383,8 +410,13 @@ var LEVELS = [
   },
   {
     id:'L5', name:'三条轨迹对比', tag:'对比', view:'2d', surfaceId:'ravine', kind:'compare',
-    goal:'同一个极窄峡谷，三种学习率同时出发。看完再点「我看明白了」。',
+    goal:'同一个极窄峡谷，三种学习率同时出发。看完自动演示后点「我看明白了」；想自己调学习率，点「自己试试」。',
+    manualName:'狭长峡谷 · 自己试试',
+    manualGoal:'现在轮到你自己来：拖动学习率，让蛋小黑真正走进中心白圈才算成功。步子太小走得很慢；步子较大时，蛋小黑会先来回弹几下，但会越弹越靠近中心。',
     lr:[0.05, 1.5], lrStart:0.5, maxSteps:60, tolLoss:1e-3, gradTol:0.05, good:[0.1, 0.5],
+    manualMaxSteps:200, manualTolLoss:1e-4, manualGradTol:0.05, manualGood:[0.3, 0.98],
+    manualWinRadius:0.15, manualTargetRadius:0.4, manualPatient:true,
+    manualLrStart:0.85, autoMs:160,
     formula:['f(x, y) = ½(0.05x² + 2y²)'],
     hint:'同一片地形，学习率不同，命运完全不同。',
     compareLrs:[0.05, 0.45, 1.8],
@@ -409,11 +441,12 @@ var LEVELS = [
   },
   {
     id:'L7', name:'多谷山谷', tag:'挑战', view:'2d', surfaceId:'multi', kind:'run',
-    goal:'这片地形有很多个山谷。先走到任意一个谷底，再看看它是不是最低的那个。',
-    lr:[0.05, 1.5], lrStart:0.3, maxSteps:60, tolLoss:1e-2, gradTol:0.05, good:[0.15, 0.6],
+    goal:'这片地形有很多个山谷，真正的谷底在正中心。先走走看，再调整步子，直到进入中心谷底区域（白色虚线圈）才算通关。',
+    lr:[0.05, 1.5], lrStart:0.3, maxSteps:60, tolLoss:1e-2, gradTol:0.05, good:[0.8, 1.4],
+    winRadius:0.4,
     formula:['f(x, y) = 0.3(x²+y²) − cos(2x)cos(2y) + 1'],
-    hint:'注意：走到谷底不等于走到最低点。',
-    localWin:true,
+    hint:'注意：走到任意一个谷底不代表成功，中心才是最低点。小步子会困在周围的局部山谷；如果停住了，点「重来」，把学习率调到黄色的大步区间，从起点再试。',
+    centerGoal:true,
     notes:['n10','n11','n12']
   }
 ];
@@ -459,6 +492,8 @@ var S = {
   lastTs: 0,
   display: null,
   compare: null,
+  compareT: 0,        // 对比关动画播放进度 0~1
+  compareManual: false, // 对比关是否切到了「自己试试」模式
   diagAnswered: false,
   save: { cleared: [], achievements: [], notes: [] }
 };
@@ -510,9 +545,18 @@ var elClearCount = document.getElementById('clearCount');
 var elBtnStep = document.getElementById('btnStep');
 var elBtnAuto = document.getElementById('btnAuto');
 var elBtnReset = document.getElementById('btnReset');
+var elBtnMode = document.getElementById('btnMode');
 
 function currentLevel(){ return LEVELS[S.levelIndex]; }
 function currentSurface(){ return SURFACES[currentLevel().surfaceId]; }
+function isCompareDemo(){ return currentLevel().kind === 'compare' && !S.compareManual; }
+function isCompareManual(){ return currentLevel().kind === 'compare' && S.compareManual; }
+function activeTargetRadius(){
+  var level = currentLevel();
+  if(level.kind === 'compare' && S.compareManual && level.manualTargetRadius != null) return level.manualTargetRadius;
+  if(level.kind === 'compare' && S.compareManual && level.manualWinRadius != null) return level.manualWinRadius;
+  return level.winRadius || 0;
+}
 
 /* =========================================================
    5. 学习率对数映射
@@ -542,14 +586,24 @@ function applyLrUi(){
   var lr = tToLr(sliderT(), level);
   S.lr = lr;
   elLrVal.textContent = fmtLr(lr);
-  var t1 = Math.min(1, Math.max(0, lrToT(level.good[0], level)));
-  var t2 = Math.min(1, Math.max(0, lrToT(level.good[1], level)));
+  var good = (S.compareManual && level.manualGood) ? level.manualGood : level.good;
+  var t1 = Math.min(1, Math.max(0, lrToT(good[0], level)));
+  var t2 = Math.min(1, Math.max(0, lrToT(good[1], level)));
   elLr.style.setProperty('--t1', (t1*100).toFixed(1)+'%');
   elLr.style.setProperty('--t2', (t2*100).toFixed(1)+'%');
-  var rel = lr / level.good[0];
   var msg;
-  if(lr < level.good[0]*0.75) msg = '步子偏小：蛋小黑会慢慢挪，注意步数够不够。';
-  else if(lr > level.good[1]*1.15) msg = '步子偏大：小心一脚跨过谷底。';
+  if(isCompareDemo()) msg = '现在是自动对比演示，学习率暂时锁定；点下方「自己试试」就能亲手调 α。';
+  else if(isCompareManual()){
+    if(lr < good[0]) msg = '步子偏小：这个峡谷横向很平，要走很多步才能到中心。';
+    else if(lr > good[1]) msg = '步子偏大：y 方向会越荡越远，最后冲出地图。';
+    else msg = '能到中心：较大的步子会先在 y 方向来回弹几下，但幅度会越来越小。';
+  }
+  else if(level.centerGoal){
+    if(lr < good[0]) msg = '步子偏小：会掉进周围的局部山谷。把学习率拖到黄色的大步区间；如果已经停住，先点「重来」再走。';
+    else if(lr > good[1]) msg = '步子偏大：容易在中心附近来回跳，反而不容易停进目标区。把学习率调回黄色区间。';
+    else msg = '这个大步区间刚好能越过局部山谷、冲进中心目标区。如果已经停住，先点「重来」再走。';
+  }else if(lr < good[0]*0.75) msg = '步子偏小：蛋小黑会慢慢挪，注意步数够不够。';
+  else if(lr > good[1]*1.15) msg = '步子偏大：小心一脚跨过谷底。';
   else msg = '这个范围看起来能稳稳走下去。';
   elLrHint.textContent = msg;
 }
@@ -697,13 +751,23 @@ function drawTopo(){
     }
     ctx.restore();
   }
-  // 谷底标记
+  // 谷底标记；有目标半径的关卡画出真正的通关区域
   var mn = mapTopo(surface, surface.min[0], surface.min[1]);
+  var targetR = activeTargetRadius();
   ctx.save();
   ctx.strokeStyle = 'rgba(255,255,255,.85)';
   ctx.lineWidth = 1.6;
   ctx.setLineDash([4,4]);
-  ctx.beginPath(); ctx.arc(mn[0], mn[1], 13, 0, Math.PI*2); ctx.stroke();
+  if(targetR){
+    var dom = surface.domain;
+    var rx = targetR * (cssW-PAD.l-PAD.r)/(dom.x[1]-dom.x[0]);
+    var ry = targetR * (cssH-PAD.t-PAD.b)/(dom.y[1]-dom.y[0]);
+    ctx.beginPath(); ctx.ellipse(mn[0], mn[1], rx, ry, 0, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(mn[0], mn[1], rx, ry, 0, 0, Math.PI*2); ctx.stroke();
+  }else{
+    ctx.beginPath(); ctx.arc(mn[0], mn[1], 13, 0, Math.PI*2); ctx.stroke();
+  }
   ctx.setLineDash([]);
   ctx.restore();
 }
@@ -778,26 +842,34 @@ function drawTrail(){
     return mapTopo(surface, st.p[0], st.p[1]);
   }
 
-  if(level.kind === 'compare' && S.compare){
+  if(isCompareDemo() && S.compare){
     var colors = ['#3a7bd5','#e2703a','#c94a3d'];
+    var prog = Math.max(0, Math.min(1, S.compareT));
     for(var c=0;c<S.compare.length;c++){
       var run = S.compare[c];
+      // 按进度截取要画到的点数（至少画到起点，播完才画到终点）
+      var drawN = Math.max(1, Math.ceil(run.steps.length * prog));
       ctx.save();
       ctx.strokeStyle = colors[c];
       ctx.lineWidth = 2.6;
       ctx.lineJoin = 'round';
       ctx.beginPath();
-      for(var i=0;i<run.steps.length;i++){
+      for(var i=0;i<drawN;i++){
         var q = pt(run.steps[i]);
         if(i===0) ctx.moveTo(q[0],q[1]); else ctx.lineTo(q[0],q[1]);
       }
       ctx.stroke();
-      var last = run.steps[run.steps.length-1];
-      var lq = pt(last);
-      ctx.beginPath(); ctx.arc(lq[0], lq[1], 5, 0, Math.PI*2);
+      // 轨迹当前头（动画小球）
+      var head = run.steps[Math.min(drawN, run.steps.length)-1];
+      var hq = pt(head);
+      ctx.beginPath(); ctx.arc(hq[0], hq[1], 5, 0, Math.PI*2);
       ctx.fillStyle = colors[c]; ctx.fill();
       ctx.restore();
     }
+    // 进度提示
+    ctx.fillStyle = 'rgba(60,90,80,.55)';
+    ctx.font = '12px system-ui,sans-serif';
+    ctx.fillText('轨迹动画 ' + Math.round(prog*100) + '%', 12, cssH-10);
     return;
   }
 
@@ -939,8 +1011,24 @@ function drawEggShape(x, y, r, mood){
 }
 
 var rafId = null;
+var lastLoopTs = 0;
 function loop(){
   var level = currentLevel();
+  var now = performance.now();
+  var dt = lastLoopTs ? Math.min(120, now - lastLoopTs) : 16;
+  lastLoopTs = now;
+
+  // 对比关：轨迹动画播放推进（切到「自己试试」后停止演示）
+  if(isCompareDemo() && S.compare && S.compareT < 1){
+    S.compareT = Math.min(1, S.compareT + dt / 6000);
+    if(S.compareT >= 1){
+      elBtnStep.disabled = false;
+      elBtnStep.textContent = '我看明白了';
+      elVerdict.className = 'verdict info';
+      elVerdict.innerHTML = '<b>三条轨迹播放完毕</b>蓝线（α=0.05）步子太小，几乎没动；橙线（α=0.45）稳但很慢；红线（α=1.8）在谷底两侧来回弹，最后飞出去。点「我看明白了」继续。';
+    }
+  }
+
   ctx.clearRect(0,0,cssW,cssH);
   if(level.view === '1d') drawProfile(); else drawTopo();
   drawTrail();
@@ -988,6 +1076,18 @@ function drawChart(){
 function resetRun(silent){
   var level = currentLevel();
   var surface = currentSurface();
+  if(isCompareDemo() && S.compare){
+    // 对比演示：重播三线动画
+    S.compareT = 0;
+    S.outcome = 'running';
+    S.auto = false;
+    S.autoAcc = 0;
+    elBtnStep.disabled = true;
+    elBtnStep.textContent = '轨迹播放中…';
+    elRState.textContent = '播放中';
+    if(!silent) updatePanel();
+    return;
+  }
   S.steps = [{
     t:0,
     p:[surface.start[0], surface.start[1]],
@@ -1000,13 +1100,41 @@ function resetRun(silent){
   S.diagAnswered = false;
   S.display = null;
   elBtnAuto.textContent = '连续走';
+  elBtnStep.disabled = false;
+  elBtnStep.textContent = '走一步（空格）';
   elDiag.hidden = true;
   if(!silent) updatePanel();
   drawChart();
 }
 
+function compareLegendHtml(){
+  return '<span><i style="background:#3a7bd5"></i>α = 0.05（太小）</span>'
+    + '<span><i style="background:#e2703a"></i>α = 0.45（稳但很慢）</span>'
+    + '<span><i style="background:#c94a3d"></i>α = 1.8（太大）</span>';
+}
+
+function showCompareUi(){
+  var level = currentLevel();
+  elLevelName.textContent = level.name;
+  elLevelTag.textContent = level.tag;
+  elLevelTag.className = 'badge compare';
+  elLevelGoal.textContent = level.goal;
+  elLegend.innerHTML = compareLegendHtml();
+}
+
+function showManualUi(){
+  var level = currentLevel();
+  elLevelName.textContent = level.manualName || (level.name + ' · 自己试试');
+  elLevelTag.textContent = '实操';
+  elLevelTag.className = 'badge challenge';
+  elLevelGoal.textContent = level.manualGoal || level.goal;
+  elLegend.innerHTML = '<span><i style="background:#e2703a"></i>橙色：你自己走的轨迹</span>'
+    + '<span><i style="background:rgba(255,255,255,.75);border:1.5px dashed #6a8578;width:12px;height:12px;border-radius:50%;vertical-align:-2px"></i>白圈：中心目标区</span>';
+}
+
 function startLevel(index){
   S.levelIndex = index;
+  S.compareManual = false;
   var level = currentLevel();
   elLevelName.textContent = level.name;
   elLevelTag.textContent = level.tag;
@@ -1023,19 +1151,25 @@ function startLevel(index){
   elFormula.innerHTML = f;
 
   elLegend.innerHTML = '';
+  if(level.centerGoal){
+    elLegend.innerHTML = '<span><i style="background:rgba(255,255,255,.75);border:1.5px dashed #6a8578;width:12px;height:12px;border-radius:50%;vertical-align:-2px"></i>白圈：中心谷底目标区</span>'
+      + '<span>其他山谷只是局部最小</span>';
+  }
   if(level.kind === 'compare'){
-    elLegend.innerHTML = '<span><i style="background:#3a7bd5"></i>α = 0.05（太小）</span>'
-      + '<span><i style="background:#e2703a"></i>α = 0.45（稳但很慢）</span>'
-      + '<span><i style="background:#c94a3d"></i>α = 1.8（太大）</span>';
+    elLegend.innerHTML = compareLegendHtml();
     elLr.disabled = true;
     elBtnStep.disabled = true;
     elBtnAuto.disabled = true;
+    elBtnMode.hidden = false;
+    elBtnMode.disabled = false;
+    elBtnMode.textContent = '自己试试';
   }else{
     elLr.disabled = false;
     elBtnStep.disabled = false;
     elBtnAuto.disabled = false;
     elBtnStep.textContent = '走一步（空格）';
     elBtnAuto.textContent = '连续走';
+    elBtnMode.hidden = true;
   }
 
   S.compare = null;
@@ -1051,37 +1185,74 @@ function startLevel(index){
 
 function startCompare(){
   var level = currentLevel();
+  if(level.kind !== 'compare') return;
   var surface = currentSurface();
-  var cfg = { maxSteps: level.maxSteps, tolLoss: level.tolLoss, gradTol: level.gradTol };
+  var cfg = judgeConfig(level);
+  S.compareManual = false;
   S.compare = level.compareLrs.map(function(lr){
     return runToEnd(surface, lr, cfg, level.maxSteps);
   });
   S.steps = [];
-  elRState.textContent = '对比中';
+  S.compareT = 0;
+  S.outcome = 'running';
+  S.auto = false;
+  S.autoAcc = 0;
+  S.display = null;
+  showCompareUi();
+  elLr.disabled = true;
+  elBtnStep.disabled = true;
+  elBtnStep.textContent = '轨迹播放中…';
+  elBtnAuto.disabled = true;
+  elBtnAuto.textContent = '连续走';
+  elBtnMode.hidden = false;
+  elBtnMode.disabled = false;
+  elBtnMode.textContent = '自己试试';
+  applyLrUi();
+  drawChart();
   elVerdict.className = 'verdict info';
-  elVerdict.innerHTML = '<b>三条轨迹已经跑完</b>蓝线步子太小，几乎没动；橙线稳但很慢；红线在谷底两侧来回弹，最后飞出去。点「我看明白了」继续。';
-  elBtnStep.disabled = false;
-  elBtnStep.textContent = '我看明白了';
+  elVerdict.innerHTML = '<b>三条轨迹依次播放</b>蓝线（α=0.05）步子太小，几乎没动；橙线（α=0.45）稳但很慢；红线（α=1.8）在谷底两侧来回弹，最后飞出去。先看动画，再点「我看明白了」，也可以随时点「自己试试」。';
+  updatePanel();
+}
+
+function enterManualMode(){
+  var level = currentLevel();
+  if(level.kind !== 'compare') return;
+  S.compareManual = true;
+  S.compareT = 0;
+  if(level.manualLrStart != null) elLr.value = Math.round(lrToT(level.manualLrStart, level)*1000);
+  resetRun(true);
+  elLr.disabled = false;
+  elBtnAuto.disabled = false;
+  elBtnAuto.textContent = '连续走';
+  elBtnMode.hidden = false;
+  elBtnMode.disabled = false;
+  elBtnMode.textContent = '看对比演示';
+  showManualUi();
+  applyLrUi();
+  showVerdict('info', '自己试试', '现在轮到你：拖动学习率，再点「走一步」或「连续走」。要看到蛋小黑进入白圈才算成功。可以试试 0.05（太小）、0.45（慢）、0.85（较快）和 1.4（太大）。');
+  updatePanel();
 }
 
 function finishCompare(){
+  var level = currentLevel();
+  if(!isCompareDemo() || S.compareT < 1) return;
   S.outcome = 'converged';
   if(S.save.cleared.indexOf('L5') < 0) S.save.cleared.push('L5');
   unlockNotes(['n5']);
   writeSave();
   renderLevelList();
   updatePanel();
-  elBtnStep.textContent = '走一步（空格）';
-  showVerdict('ok', '看明白了', '同一个峡谷，学习率不同结局完全不同：太小走不动，太大直接飞出去。');
+  showVerdict('ok', '看明白了', '同一个峡谷，学习率不同结局完全不同：太小走不动，太大直接飞出去。点「下一关」继续，或点「自己试试」亲手调学习率。');
   nextLevelHint();
+  setNextAction();
   toast('通关：三条轨迹对比');
 }
 
 function doStep(){
   var level = currentLevel();
   if(S.outcome !== 'running'){
-    resetRun();
-    return;
+    // 上一轮已经结束：先按当前学习率重开，再走这一步
+    resetRun(true);
   }
   var surface = currentSurface();
   var prev = S.steps[S.steps.length-1];
@@ -1089,7 +1260,7 @@ function doStep(){
   S.steps.push({ t:S.steps.length, p:nx.p, loss:nx.loss, grad:nx.grad });
   if(S.steps.length > 400) S.steps.shift();
 
-  var cfg = { maxSteps: level.maxSteps, tolLoss: level.tolLoss, gradTol: level.gradTol };
+  var cfg = judgeConfig(level);
   var out = judge(S.steps, surface, cfg);
   S.outcome = out;
   updatePanel();
@@ -1106,8 +1277,8 @@ function settle(out){
   elBtnAuto.textContent = '连续走';
 
   if(out === 'converged'){
-    if(level.localWin){
-      showVerdict('ok', '到达谷底', '你找到了一个山谷。不过要提醒一句：这片地形里还有更低的谷，梯度下降找到的往往只是“附近最低”。');
+    if(level.centerGoal){
+      showVerdict('ok', '到达中心谷底', '蛋小黑进入了中心谷底区域（白色虚线圈内），这里才是整片地形的最低谷。大步子越过了周围的局部山谷，学习率选对了！');
     }else{
       showVerdict('ok', '成功下山', '损失值降到了谷底附近。学习率选得不错。');
     }
@@ -1123,14 +1294,13 @@ function settle(out){
     var surface = currentSurface();
     var startLoss = surface.f(surface.start[0], surface.start[1]);
     var curLoss = S.steps[S.steps.length-1].loss;
-    if(level.localWin && curLoss < startLoss*0.4){
-      showVerdict('ok', '找到了一个山谷', '蛋小黑走进了一个谷底。但请注意：这片地形里还有更低的谷——梯度下降只保证往低处走，不保证走到最低处。');
-      winLevel();
+    if(level.centerGoal && curLoss < startLoss*0.4){
+      showVerdict('warn', '停在了局部山谷', '蛋小黑走进了一个山谷，但这片地形里还有更低的谷：中心才是最低点。此时梯度已经接近 0，只拖学习率不会让它自己离开。把 α 调到黄色的大步区间，再点「重来」从起点试试。');
       return;
     }
     var msg;
     if(level.surfaceId === 'plateau') msg = '平台区太平了，梯度接近 0，蛋小黑以为“到了”，其实还在半山腰。学习率需要更大一点。';
-    else if(level.surfaceId === 'multi') msg = '蛋小黑停在一个山谷里，但它不是整片地形最低的那个谷——这是“局部最小”。';
+    else if(level.surfaceId === 'multi') msg = '蛋小黑停在一个山谷里，但它不是整片地形最低的那个谷——这是“局部最小”。把 α 调大，再点「重来」换个步子从起点试。';
     else if(level.surfaceId === 'saddle') msg = '梯度已经很小，但损失值并没有降到最低。这里可能是鞍点。';
     else msg = '步数用完了还没到谷底。步子太小，或者步数不够。';
     showVerdict('bad', '卡住了', msg);
@@ -1142,9 +1312,9 @@ function winLevel(){
   if(S.save.cleared.indexOf(level.id) < 0) S.save.cleared.push(level.id);
 
   var stepsUsed = S.steps.length - 1;
-  if(S.outcome === 'converged' || level.localWin){
+  if(S.outcome === 'converged'){
     if(stepsUsed <= 2) unlockAchievement('a2');
-    if(stepsUsed >= level.maxSteps*0.8) unlockAchievement('a3');
+    if(stepsUsed >= judgeConfig(level).maxSteps*0.8) unlockAchievement('a3');
     if(!hasFails()) unlockAchievement('a1');
   }
   unlockNotes(level.notes || []);
@@ -1154,7 +1324,8 @@ function winLevel(){
   renderLevelList();
   updateClearCount();
   nextLevelHint();
-  toast('通关：' + level.name);
+  setNextAction();
+  toast('通关：' + (isCompareManual() && level.manualName ? level.manualName : level.name));
 }
 
 function hasFails(){
@@ -1174,6 +1345,27 @@ function nextLevelHint(){
   }else{
     showToastOnce('全部关卡完成！');
   }
+}
+
+function setNextAction(){
+  if(S.levelIndex < LEVELS.length-1){
+    elBtnStep.disabled = false;
+    elBtnStep.textContent = '下一关：' + LEVELS[S.levelIndex+1].name;
+  }else{
+    elBtnStep.disabled = true;
+    elBtnStep.textContent = '全部通关 🎉';
+  }
+}
+
+function primaryAction(){
+  if(elBtnStep.disabled) return;
+  var level = currentLevel();
+  if(S.outcome === 'converged'){
+    if(S.levelIndex < LEVELS.length-1) startLevel(S.levelIndex+1);
+    return;
+  }
+  if(isCompareDemo()){ finishCompare(); return; }
+  doStep();
 }
 
 function unlockAchievement(id){
@@ -1198,12 +1390,12 @@ function updatePanel(){
   var level = currentLevel();
   var surface = currentSurface();
   var st = S.steps.length ? S.steps[S.steps.length-1] : null;
-  elRStep.textContent = String(Math.max(0, S.steps.length-1)) + ' / ' + level.maxSteps;
+  elRStep.textContent = String(Math.max(0, S.steps.length-1)) + ' / ' + judgeConfig(level).maxSteps;
   elRLoss.textContent = st ? fmtLoss(st.loss) : '—';
   elRGrad.textContent = st ? Math.hypot(st.grad[0], st.grad[1]).toFixed(2) : '—';
   var map = { running:'下山中', converged:'到谷底了', oscillating:'震荡中', diverged:'飞出去了', stalled:'卡住了' };
   elRState.textContent = map[S.outcome] || '待出发';
-  if(level.kind === 'compare' && S.compare) elRState.textContent = '对比中';
+  if(isCompareDemo() && S.compare) elRState.textContent = S.compareT >= 1 ? '对比完成' : '播放中';
   else if(S.steps.length <= 1) elRState.textContent = '待出发';
   updateClearCount();
 }
@@ -1323,7 +1515,8 @@ document.getElementById('btnHelp').onclick = function(){
     + '<li>走多远由<b>学习率 α</b> 决定。α 太小会磨蹭，太大会跨过谷底甚至飞出去。</li></ul>'
     + '<h4>操作</h4>'
     + '<ul><li>拖动滑块调学习率；点「走一步」前进；「连续走」自动前进；「重来」回到起点。</li>'
-    + '<li>键盘：空格 = 走一步，R = 重来。</li></ul>'
+    + '<li>通关后主按钮会变成「下一关」；「三条轨迹对比」既能让三条线自动对比，也能点「自己试试」亲手调学习率。</li>'
+    + '<li>键盘：空格 = 走一步/下一关，R = 重来。</li></ul>'
     + '<h4>怎么算赢</h4>'
     + '<ul><li>损失值降到谷底附近就算通关，并解锁下一关和一条探险笔记。</li>'
     + '<li>失败没有任何惩罚，随便试。</li></ul>';
@@ -1334,9 +1527,7 @@ document.getElementById('btnHelp').onclick = function(){
 document.addEventListener('keydown', function(e){
   if(e.code === 'Space'){
     e.preventDefault();
-    if(elBtnStep.disabled) return;
-    if(currentLevel().kind === 'compare'){ finishCompare(); return; }
-    doStep();
+    primaryAction();
   }else if(e.key === 'r' || e.key === 'R'){
     resetRun();
   }else if(e.key === 'Escape'){
@@ -1348,7 +1539,7 @@ document.addEventListener('keydown', function(e){
 function tickAuto(dt){
   if(!S.auto) return;
   S.autoAcc += dt;
-  var interval = 380;
+  var interval = currentLevel().autoMs || 380;
   while(S.autoAcc >= interval){
     S.autoAcc -= interval;
     if(S.outcome !== 'running'){ S.auto = false; elBtnAuto.textContent = '连续走'; break; }
@@ -1357,19 +1548,23 @@ function tickAuto(dt){
 }
 
 elLr.addEventListener('input', function(){ applyLrUi(); });
-elBtnStep.addEventListener('click', function(){
-  if(elBtnStep.disabled) return;
-  if(currentLevel().kind === 'compare'){ finishCompare(); return; }
-  doStep();
-});
+elBtnStep.addEventListener('click', function(){ primaryAction(); });
 elBtnAuto.addEventListener('click', function(){
-  if(currentLevel().kind === 'compare') return;
+  if(isCompareDemo()) return;
   if(S.outcome !== 'running') resetRun();
   S.auto = !S.auto;
   S.autoAcc = 0;
   elBtnAuto.textContent = S.auto ? '暂停' : '连续走';
 });
 elBtnReset.addEventListener('click', function(){ resetRun(); });
+elBtnMode.addEventListener('click', function(){
+  if(currentLevel().kind !== 'compare') return;
+  if(S.compareManual){
+    startCompare();
+  }else{
+    enterManualMode();
+  }
+});
 
 /* =========================================================
    9. 启动
